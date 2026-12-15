@@ -48,6 +48,10 @@ const views = {
       async d => { await api('/admin/coupons', 'POST', d); show('Coupons'); });
     return el('div', {}, add, table([['Code', r => r.Code], ['% off', r => r.PercentOff], ['Valid', r => r.ValidFrom.slice(0, 10) + ' → ' + r.ValidTo.slice(0, 10)], ['Used', r => r.UsedCount],
       ['', r => el('button', { className: 'btn sm', onclick: async () => { await api(`/admin/coupons/${r.CouponId}/toggle`, 'POST'); show('Coupons'); } }, r.IsActive ? 'Disable' : 'Enable')]], rows)); },
+  async Events() { const rows = await api('/admin/events');
+    return table([['Ref', r => r.Ref], ['Type', r => r.EventType], ['Date', r => r.EventDate.slice(0, 10)], ['Venue', r => r.Venue || 'Any'], ['Guests', r => r.Guests],
+      ['Contact', r => r.Name + ' · ' + r.Phone + ' · ' + r.Email], ['Status', r => r.Status], ['', r => el('span', {}, ...['Confirmed', 'Declined'].map(s => el('button', { className: 'btn sm', onclick: async () => {
+        try { await api(`/admin/events/${r.Ref}/status`, 'POST', { status: s }); show('Events'); } catch (e) { alert(e.message); } } }, s.replace('ed', ''))))]], rows); },
   async Messages() { return table([['Date', r => r.CreatedAt.slice(0, 10)], ['From', r => r.Name + ' <' + r.Email + '>'], ['Message', r => r.Message]], await api('/admin/messages')); },
 };
 const body = el('div');

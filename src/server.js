@@ -185,6 +185,68 @@ app.get('/api/admin/messages', admin, wrap(async (_q, res) => res.json((await (a
 setInterval(async () => { try { await (await getPool()).request().query(
   `UPDATE Bookings SET Status='Expired' WHERE Status='Pending' AND HoldExpiresAt<SYSUTCDATETIME()`); } catch (e) { console.error(e.message); } }, 60_000);
 
+// ---- Room detail, calendar, health, events ----
+app.get('/api/health', wrap(async (_q, res) => res.json((await (await getPool()).request().query(
+  `SELECT (SELECT COUNT(*) FROM RoomTypes WHERE IsActive=1) roomTypes,(SELECT COUNT(*) FROM Rooms WHERE IsActive=1) rooms`)).recordset[0])));
+app.get('/api/rooms/:slug', wrap(async (req, res) => {
+  const db = await getPool();
+  const r = (await db.request().input('s', sql.NVarChar, req.params.slug).query('SELECT * FROM RoomTypes WHERE Slug=@s AND IsActive=1')).recordset[0];
+  if (!r) return res.status(404).json({ error: 'Room not found' });
+  const am = (await db.request().input('id', sql.Int, r.RoomTypeId).query(
+    'SELECT a.Name FROM RoomTypeAmenities x JOIN Amenities a ON a.AmenityId=x.AmenityId WHERE x.RoomTypeId=@id ORDER BY a.Name')).recordset.map(x => x.Name);
+  res.json({ ...r, amenities: am });
+}));
+app.get('/api/rooms/:slug/calendar', wrap(async (req, res) => {
+  const { month } = z.object({ month: z.string().regex(/^\d{4}-\d{2}$/) }).parse(req.query);
+  const db = await getPool();
+  const t = (await db.request().input('s', sql.NVarChar, req.params.slug).query(`SELECT t.RoomTypeId,
+    (SELECT COUNT(*) FROM Rooms WHERE RoomTypeId=t.RoomTypeId AND IsActive=1) Units FROM RoomTypes t WHERE Slug=@s AND IsActive=1`)).recordset[0];
+  if (!t) return res.status(404).json({ error: 'Room not found' });
+  const start = `${month}-01`, end = new Date(Date.UTC(+month.slice(0, 4), +month.slice(5), 1)).toISOString().slice(0, 10);
+  const rows = (await db.request().input('t', sql.Int, t.RoomTypeId).input('a', sql.Date, start).input('b', sql.Date, end).query(
+    `SELECT br.CheckIn,br.CheckOut FROM BookingRooms br JOIN Bookings b ON b.BookingId=br.BookingId JOIN Rooms r ON r.RoomId=br.RoomId
+     WHERE r.RoomTypeId=@t AND br.CheckIn<@b AND br.CheckOut>@a AND (b.Status='Confirmed' OR (b.Status='Pending' AND b.HoldExpiresAt>SYSUTCDATETIME()))`)).recordset;
+  const days = [];
+  for (let d = new Date(start); d < new Date(end); d = new Date(+d + 864e5))
+    days.push({ date: d.toISOString().slice(0, 10), free: Math.max(0, t.Units - rows.filter(r => r.CheckIn <= d && r.CheckOut > d).length) });
+  res.json({ units: t.Units, days });
+}));
+const evSchema = z.object({ eventType: z.enum(['Wedding', 'Birthday Party', 'Anniversary', 'DJ Night', 'Corporate Event', 'Table Reservation']),
+  venueId: z.coerce.number().int().optional(), eventDate: dateStr, guests: z.coerce.number().int().min(1).max(2000),
+  name: z.string().min(2).max(120), email: z.string().email(), phone: z.string().regex(/^[+\d][\d\s-]{7,18}$/), notes: z.string().max(1500).optional() });
+app.post('/api/events/availability', wrap(async (req, res) => {
+  const { eventDate } = z.object({ eventDate: dateStr }).parse(req.body);
+  res.json((await (await getPool()).request().input('d', sql.Date, eventDate).query(`SELECT v.VenueId,v.Name,v.Capacity,
+    CASE WHEN EXISTS(SELECT 1 FROM EventRequests e WHERE e.VenueId=v.VenueId AND e.EventDate=@d AND e.Status='Confirmed') THEN 0 ELSE 1 END Available
+    FROM Venues v WHERE v.IsActive=1 ORDER BY v.Capacity`)).recordset);
+}));
+app.post('/api/events', rateLimit({ windowMs: 3600_000, limit: 10 }), wrap(async (req, res) => {
+  const v = evSchema.parse(req.body); const db = await getPool();
+  if (v.venueId) {
+    const c = (await db.request().input('v', sql.Int, v.venueId).input('d', sql.Date, v.eventDate).query(
+      `SELECT COUNT(*) n FROM EventRequests WHERE VenueId=@v AND EventDate=@d AND Status='Confirmed'`)).recordset[0].n;
+    if (c) return res.status(409).json({ error: 'That venue is already booked on this date. Please choose another date or venue.' });
+  }
+  const ref = 'EV-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+  await db.request().input('r', sql.NVarChar, ref).input('t', sql.NVarChar, v.eventType).input('v', sql.Int, v.venueId ?? null).input('d', sql.Date, v.eventDate)
+    .input('g', sql.Int, v.guests).input('n', sql.NVarChar, v.name).input('e', sql.NVarChar, v.email).input('p', sql.NVarChar, v.phone).input('o', sql.NVarChar, v.notes ?? null)
+    .query('INSERT EventRequests(Ref,EventType,VenueId,EventDate,Guests,Name,Email,Phone,Notes) VALUES(@r,@t,@v,@d,@g,@n,@e,@p,@o)');
+  res.status(201).json({ ref });
+}));
+app.get('/api/admin/events', admin, wrap(async (_q, res) => res.json((await (await getPool()).request().query(
+  `SELECT TOP 200 e.Ref,e.EventType,e.EventDate,e.Guests,e.Name,e.Email,e.Phone,e.Notes,e.Status,v.Name Venue FROM EventRequests e
+   LEFT JOIN Venues v ON v.VenueId=e.VenueId ORDER BY e.CreatedAt DESC`)).recordset)));
+app.post('/api/admin/events/:ref/status', admin, wrap(async (req, res) => {
+  const { status } = z.object({ status: z.enum(['Confirmed', 'Declined', 'Cancelled']) }).parse(req.body); const db = await getPool();
+  if (status === 'Confirmed') {
+    const c = (await db.request().input('r', sql.NVarChar, req.params.ref).query(`SELECT COUNT(*) n FROM EventRequests o JOIN EventRequests e
+      ON e.VenueId=o.VenueId AND e.EventDate=o.EventDate AND e.Status='Confirmed' AND e.Ref<>o.Ref WHERE o.Ref=@r`)).recordset[0].n;
+    if (c) return res.status(409).json({ error: 'That venue is already confirmed for this date' });
+  }
+  await db.request().input('r', sql.NVarChar, req.params.ref).input('s', sql.NVarChar, status).query('UPDATE EventRequests SET Status=@s WHERE Ref=@r');
+  await audit(req.user.sub, 'event.' + status.toLowerCase(), req.params.ref); res.json({ ok: true });
+}));
+
 app.use(express.static(fileURLToPath(new URL('../public', import.meta.url))));
 
 app.use((err, _req, res, _next) => {
