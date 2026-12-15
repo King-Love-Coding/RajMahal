@@ -3,7 +3,7 @@ P = pathlib.Path(__file__).resolve().parent.parent / 'public'
 NAV = [('about','About'),('rooms','Suites'),('experiences','Experiences'),('gallery','Gallery'),('dining','Dining'),('events','Events'),('offers','Offers'),('contact','Contact')]
 def header(active=''):
     links = ''.join(f'<a href="/{k}.html"{" aria-current=page" if k==active else ""}>{n}</a>' for k,n in NAV)
-    return f'<header><a class="logo" href="/">RAJMAHAL</a><nav>{links}<a class="btn sm" href="/book.html">Book</a></nav></header>'
+    return f'<header><a class="logo" href="/">RAJMAHAL</a><button class="burger" aria-label="Menu" aria-expanded="false" aria-controls="nav"><span></span></button><nav id="nav">{links}<a class="btn sm" href="/book.html">Book</a></nav></header>'
 FOOTER = '''<footer><p class="logo">RAJMAHAL</p><p class="fl"><a href="/about.html">About</a><a href="/rooms.html">Suites</a><a href="/experiences.html">Experiences</a><a href="/gallery.html">Gallery</a><a href="/dining.html">Dining</a><a href="/events.html">Events</a><a href="/offers.html">Offers</a><a href="/contact.html">Contact</a></p>
 <p>Address, phone and email: set in Admin › Settings · © Sample Brand</p></footer>'''
 def sec(cls, eb, title, inner, bg=''):

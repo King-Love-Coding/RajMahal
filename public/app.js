@@ -162,3 +162,12 @@ if (evf) {
     try { const r = await api('/events', d); m.className = 'msg ok'; m.textContent = `Thank you! Your reference is ${r.ref}. Our events team will confirm shortly.`; evf.reset(); }
     catch (err) { m.className = 'msg err'; m.textContent = err.message; } });
 }
+
+const burger = document.querySelector('.burger'), navEl = document.querySelector('header nav');
+if (burger && navEl) {
+  const set = o => { burger.setAttribute('aria-expanded', o); navEl.classList.toggle('open', o); };
+  burger.addEventListener('click', () => set(burger.getAttribute('aria-expanded') !== 'true'));
+  navEl.addEventListener('click', e => { if (e.target.closest('a')) set(false); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') set(false); });
+  matchMedia('(min-width:1081px)').addEventListener('change', e => { if (e.matches) set(false); });
+}
